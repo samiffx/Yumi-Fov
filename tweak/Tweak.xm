@@ -61,42 +61,10 @@ static void callAPI(NSString *path, NSDictionary *body, void (^done)(NSDictionar
     }] resume];
 }
 
-#pragma mark - soft orb helper
-
-static UIImage *softOrbImage(CGFloat diameter, UIColor *color) {
-    CGFloat scale = UIScreen.mainScreen.scale;
-    if (scale < 1.0) scale = 2.0;
-    UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
-    fmt.scale = scale;
-    fmt.opaque = NO;
-
-    UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(diameter, diameter)
-                                                                             format:fmt];
-    return [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull ctx) {
-        CGContextRef cg = ctx.CGContext;
-        CGFloat r = 0, g = 0, b = 0, a = 1;
-        [color getRed:&r green:&g blue:&b alpha:&a];
-
-        CGFloat locations[3] = { 0.0, 0.45, 1.0 };
-        CGColorRef c0 = [UIColor colorWithRed:r green:g blue:b alpha:a].CGColor;
-        CGColorRef c1 = [UIColor colorWithRed:r green:g blue:b alpha:a * 0.42].CGColor;
-        CGColorRef c2 = [UIColor colorWithRed:r green:g blue:b alpha:0.0].CGColor;
-        CFArrayRef colors = CFArrayCreate(NULL, (const void *[]){ c0, c1, c2 }, 3, &kCFTypeArrayCallBacks);
-
-        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        CGGradientRef grad = CGGradientCreateWithColors(space, colors, locations);
-        CGPoint center = CGPointMake(diameter * 0.5, diameter * 0.5);
-        CGContextDrawRadialGradient(cg, grad, center, 0, center, diameter * 0.5, kCGGradientDrawsAfterEndLocation);
-
-        CGGradientRelease(grad);
-        CGColorSpaceRelease(space);
-        CFRelease(colors);
-    }];
-}
-
 #pragma mark - gate
 
 static void hideGate(void);
+static void stopTick(void);
 
 @interface YumiGate : UIViewController <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSString *prefill;
@@ -107,7 +75,6 @@ static void hideGate(void);
     UIView *_logoCard; UIImageView *_logo; UILabel *_title, *_sub, *_byline, *_keyLabel, *_err;
     UIView *_fieldBox; UITextField *_field; UIButton *_paste, *_auth; UIView *_card;
     CAGradientLayer *_grad;
-    UIView *_orbHost;
     UIView *_particleHost;
     BOOL _particlesBuilt;
     CGFloat _kbHeight;
@@ -120,22 +87,15 @@ static void hideGate(void);
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
     _kbHeight = 0;
-    _kbDuration = 0.28;
+    _kbDuration = 0.25;
     _kbCurve = UIViewAnimationCurveEaseInOut;
 
     _grad = [CAGradientLayer layer];
     _grad.colors = @[(id)[UIColor colorWithRed:.968 green:.948 blue:1.0 alpha:1.0].CGColor,
-                     (id)[UIColor colorWithRed:.925 green:.888 blue:.985 alpha:1.0].CGColor,
-                     (id)[UIColor colorWithRed:.885 green:.830 blue:.968 alpha:1.0].CGColor];
-    _grad.locations = @[@0.0, @0.55, @1.0];
-    _grad.startPoint = CGPointMake(0.1, 0.0);
-    _grad.endPoint = CGPointMake(0.9, 1.0);
+                     (id)[UIColor colorWithRed:.895 green:.835 blue:.972 alpha:1.0].CGColor];
+    _grad.startPoint = CGPointMake(0, 0);
+    _grad.endPoint = CGPointMake(1, 1);
     [self.view.layer addSublayer:_grad];
-
-    _orbHost = [UIView new];
-    _orbHost.userInteractionEnabled = NO;
-    _orbHost.backgroundColor = UIColor.clearColor;
-    [self.view addSubview:_orbHost];
 
     _particleHost = [UIView new];
     _particleHost.userInteractionEnabled = NO;
@@ -188,7 +148,7 @@ static void hideGate(void);
     [self.view addSubview:_byline];
 
     _card = [UIView new];
-    _card.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+    _card.backgroundColor = UIColor.whiteColor;
     _card.layer.cornerRadius = 26;
     _card.layer.shadowColor = UIColor.blackColor.CGColor;
     _card.layer.shadowOpacity = .10;
@@ -270,106 +230,39 @@ static void hideGate(void);
     if (W <= 0 || H <= 0) return;
     _particlesBuilt = YES;
 
-    // 1. Soft glowing bokeh orbs drifting smoothly across the background
-    for (int i = 0; i < 11; i++) {
-        CGFloat diam = 42.0 + (CGFloat)arc4random_uniform(46);
-        UIColor *orbCol = (i % 2 == 0)
-            ? [UIColor colorWithRed:0.64 green:0.46 blue:0.93 alpha:0.24]
-            : [UIColor colorWithRed:0.54 green:0.32 blue:0.86 alpha:0.18];
-
-        CALayer *orb = [CALayer layer];
-        orb.bounds = CGRectMake(0, 0, diam, diam);
-        orb.contents = (__bridge id)softOrbImage(diam, orbCol).CGImage;
-
-        CGFloat x = (CGFloat)arc4random_uniform((uint32_t)MAX(1, W));
-        CGFloat y = (CGFloat)arc4random_uniform((uint32_t)MAX(1, H));
-        orb.position = CGPointMake(x, y);
-        [_orbHost.layer addSublayer:orb];
-
-        CFTimeInterval dur = 6.5 + (arc4random_uniform(450) / 100.0);
-        CFTimeInterval offset = -(arc4random_uniform(700) / 100.0);
-        CGFloat dx = ((CGFloat)arc4random_uniform(44) - 22.0);
-        CGFloat dy = ((CGFloat)arc4random_uniform(44) - 22.0);
-
-        CAKeyframeAnimation *move = [CAKeyframeAnimation animationWithKeyPath:@"position"];
-        move.values = @[
-            [NSValue valueWithCGPoint:CGPointMake(x, y)],
-            [NSValue valueWithCGPoint:CGPointMake(x + dx, y + dy * 0.6)],
-            [NSValue valueWithCGPoint:CGPointMake(x - dx * 0.7, y - dy * 0.8)],
-            [NSValue valueWithCGPoint:CGPointMake(x, y)]
-        ];
-        move.keyTimes = @[@0.0, @0.35, @0.72, @1.0];
-        move.duration = dur;
-        move.repeatCount = HUGE_VALF;
-        move.timeOffset = offset;
-        move.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        move.removedOnCompletion = NO;
-        [orb addAnimation:move forKey:@"orbMove"];
-
-        CABasicAnimation *scaleAnim = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
-        scaleAnim.fromValue = @(0.88);
-        scaleAnim.toValue = @(1.15);
-        scaleAnim.duration = dur * 0.9;
-        scaleAnim.autoreverses = YES;
-        scaleAnim.repeatCount = HUGE_VALF;
-        scaleAnim.timeOffset = offset;
-        scaleAnim.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        scaleAnim.removedOnCompletion = NO;
-        [orb addAnimation:scaleAnim forKey:@"orbScale"];
-    }
-
-    // 2. Crisp tilted square/diamond particles drifting & rotating smoothly
-    for (int i = 0; i < 24; i++) {
-        CGFloat sz = 7.0 + (CGFloat)arc4random_uniform(9);
-        CGFloat x = 12.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, W - 24));
-        CGFloat y = 20.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, H - 40));
+    for (int i = 0; i < 16; i++) {
+        CGFloat sz = 8.0 + (CGFloat)arc4random_uniform(9);
+        CGFloat x = 18.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, W - 36));
+        CGFloat y = 28.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, H - 56));
 
         CALayer *sq = [CALayer layer];
         sq.bounds = CGRectMake(0, 0, sz, sz);
         sq.position = CGPointMake(x, y);
-        sq.cornerRadius = MAX(2.0, sz * 0.25);
+        sq.cornerRadius = 3.0;
+        sq.backgroundColor = [UIColor colorWithRed:0.60 green:0.40 blue:0.90 alpha:0.22 + (arc4random_uniform(20) / 100.0)].CGColor;
 
-        CGFloat r = 0.57 + (arc4random_uniform(15) / 100.0);
-        CGFloat g = 0.36 + (arc4random_uniform(17) / 100.0);
-        CGFloat b = 0.89 + (arc4random_uniform(11) / 100.0);
-        CGFloat a = 0.22 + (arc4random_uniform(24) / 100.0);
-        sq.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a].CGColor;
-
-        CGFloat initAngle = (((CGFloat)arc4random_uniform(90)) - 45.0) * M_PI / 180.0;
-        sq.transform = CATransform3DMakeRotation(initAngle, 0, 0, 1);
+        CGFloat baseAngle = (((CGFloat)arc4random_uniform(90)) - 45.0) * M_PI / 180.0;
+        sq.transform = CATransform3DMakeRotation(baseAngle, 0, 0, 1);
         [_particleHost.layer addSublayer:sq];
 
-        CFTimeInterval dur = 4.2 + (arc4random_uniform(320) / 100.0);
-        CFTimeInterval offset = -(arc4random_uniform(600) / 100.0);
-        CGFloat dirX = (i % 2 == 0 ? 1.0 : -1.0) * (10.0 + arc4random_uniform(18));
-        CGFloat dirY = -14.0 - (CGFloat)arc4random_uniform(22);
+        CFTimeInterval dur = 4.5 + (arc4random_uniform(250) / 100.0);
+        CFTimeInterval offset = -(arc4random_uniform(500) / 100.0);
+        CGFloat dy = -12.0 - (CGFloat)arc4random_uniform(14);
+        CGFloat dx = ((i % 2 == 0) ? 8.0 : -8.0);
 
         CAKeyframeAnimation *drift = [CAKeyframeAnimation animationWithKeyPath:@"position"];
         drift.values = @[
             [NSValue valueWithCGPoint:CGPointMake(x, y)],
-            [NSValue valueWithCGPoint:CGPointMake(x + dirX * 0.65, y + dirY * 0.5)],
-            [NSValue valueWithCGPoint:CGPointMake(x - dirX * 0.35, y + dirY)],
+            [NSValue valueWithCGPoint:CGPointMake(x + dx, y + dy * 0.5)],
+            [NSValue valueWithCGPoint:CGPointMake(x, y + dy)],
             [NSValue valueWithCGPoint:CGPointMake(x, y)]
         ];
-        drift.keyTimes = @[@0.0, @0.38, @0.75, @1.0];
         drift.duration = dur;
         drift.repeatCount = HUGE_VALF;
         drift.timeOffset = offset;
         drift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
         drift.removedOnCompletion = NO;
         [sq addAnimation:drift forKey:@"sqDrift"];
-
-        CGFloat rotSpan = ((i % 3 == 0 ? -1.0 : 1.0) * (0.35 + (arc4random_uniform(40) / 100.0)));
-        CABasicAnimation *rot = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
-        rot.fromValue = @(initAngle - rotSpan * 0.5);
-        rot.toValue = @(initAngle + rotSpan * 0.5);
-        rot.duration = dur * 1.1;
-        rot.autoreverses = YES;
-        rot.repeatCount = HUGE_VALF;
-        rot.timeOffset = offset;
-        rot.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-        rot.removedOnCompletion = NO;
-        [sq addAnimation:rot forKey:@"sqRot"];
     }
 }
 
@@ -379,21 +272,23 @@ static void hideGate(void);
     _hasAppeared = YES;
 
     _card.alpha = 0;
-    _card.transform = CGAffineTransformMakeTranslation(0, 18);
-    _logoCard.alpha = 0;
-    _logoCard.transform = CGAffineTransformMakeScale(0.92, 0.92);
-
-    [UIView animateWithDuration:0.50
+    _card.transform = CGAffineTransformMakeTranslation(0, 14);
+    [UIView animateWithDuration:0.42
                           delay:0.02
-         usingSpringWithDamping:0.86
-          initialSpringVelocity:0.4
+         usingSpringWithDamping:0.88
+          initialSpringVelocity:0.35
                         options:UIViewAnimationOptionAllowUserInteraction
                      animations:^{
-        self->_logoCard.alpha = 1;
-        self->_logoCard.transform = CGAffineTransformIdentity;
         self->_card.alpha = 1;
         self->_card.transform = CGAffineTransformIdentity;
     } completion:nil];
+}
+
+- (void)viewWillDisappear:(BOOL)animated {
+    [super viewWillDisappear:animated];
+    for (CALayer *sub in [_particleHost.layer.sublayers copy]) {
+        [sub removeAllAnimations];
+    }
 }
 
 - (void)dealloc {
@@ -417,13 +312,11 @@ static void hideGate(void);
     CGRect converted = [self.view convertRect:endFrame fromView:nil];
     CGFloat overlap = CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(converted);
     _kbHeight = MAX(0, overlap);
-    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.28;
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
     _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
 
     [UIView animateWithDuration:_kbDuration
                           delay:0
-         usingSpringWithDamping:0.9
-          initialSpringVelocity:0.3
                         options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         [self layoutGateSubviews];
@@ -433,13 +326,11 @@ static void hideGate(void);
 - (void)keyboardWillHide:(NSNotification *)note {
     NSDictionary *info = note.userInfo;
     _kbHeight = 0;
-    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.28;
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
     _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
 
     [UIView animateWithDuration:_kbDuration
                           delay:0
-         usingSpringWithDamping:0.9
-          initialSpringVelocity:0.3
                         options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         [self layoutGateSubviews];
@@ -448,7 +339,6 @@ static void hideGate(void);
 
 - (void)layoutGateSubviews {
     _grad.frame = self.view.bounds;
-    _orbHost.frame = self.view.bounds;
     _particleHost.frame = self.view.bounds;
     [self setupParticlesIfNeeded];
 
@@ -496,27 +386,11 @@ static void hideGate(void);
 
 - (void)textDidChange:(UITextField *)tf {
     if (_err.alpha > 0 && tf.text.length > 0) {
-        [UIView animateWithDuration:0.2 animations:^{
-            self->_err.alpha = 0;
-        }];
+        _err.alpha = 0;
     }
-    UIColor *activeBorder = tf.text.length > 0
+    _fieldBox.layer.borderColor = (tf.text.length > 0
         ? [UIColor colorWithRed:.48 green:.25 blue:.75 alpha:.75]
-        : [UIColor colorWithRed:.89 green:.86 blue:.94 alpha:1.0];
-
-    [UIView animateWithDuration:0.22
-                          delay:0
-         usingSpringWithDamping:0.82
-          initialSpringVelocity:0.3
-                        options:UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        self->_fieldBox.layer.borderColor = activeBorder.CGColor;
-        self->_fieldBox.transform = CGAffineTransformMakeScale(1.008, 1.008);
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.18 animations:^{
-            self->_fieldBox.transform = CGAffineTransformIdentity;
-        }];
-    }];
+        : [UIColor colorWithRed:.89 green:.86 blue:.94 alpha:1.0]).CGColor;
 }
 
 - (void)paste {
@@ -524,27 +398,9 @@ static void hideGate(void);
     [imp prepare];
     [imp impactOccurred];
 
-    [UIView animateWithDuration:0.12 animations:^{
-        self->_paste.transform = CGAffineTransformMakeScale(0.92, 0.92);
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.18
-                              delay:0
-             usingSpringWithDamping:0.75
-              initialSpringVelocity:0.4
-                            options:UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            self->_paste.transform = CGAffineTransformIdentity;
-        } completion:nil];
-    }];
-
     NSString *s = UIPasteboard.generalPasteboard.string;
     if (s.length) {
-        [UIView transitionWithView:self->_field
-                          duration:0.22
-                           options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
-                        animations:^{
-            self->_field.text = s;
-        } completion:nil];
+        _field.text = s;
         [self textDidChange:_field];
     }
 }
@@ -560,17 +416,7 @@ static void hideGate(void);
     _auth.enabled = YES;
     [_auth setTitle:@"Authenticate" forState:UIControlStateNormal];
     _err.text = m ?: @"Failed.";
-    _err.transform = CGAffineTransformMakeTranslation(0, 6);
-
-    [UIView animateWithDuration:0.28
-                          delay:0
-         usingSpringWithDamping:0.8
-          initialSpringVelocity:0.4
-                        options:UIViewAnimationOptionAllowUserInteraction
-                     animations:^{
-        self->_err.alpha = 1;
-        self->_err.transform = CGAffineTransformIdentity;
-    } completion:nil];
+    _err.alpha = 1;
 }
 
 - (void)go {
@@ -580,19 +426,6 @@ static void hideGate(void);
     [imp prepare];
     [imp impactOccurred];
 
-    [UIView animateWithDuration:0.12 animations:^{
-        self->_auth.transform = CGAffineTransformMakeScale(0.96, 0.96);
-    } completion:^(BOOL finished) {
-        [UIView animateWithDuration:0.2
-                              delay:0
-             usingSpringWithDamping:0.78
-              initialSpringVelocity:0.4
-                            options:UIViewAnimationOptionAllowUserInteraction
-                         animations:^{
-            self->_auth.transform = CGAffineTransformIdentity;
-        } completion:nil];
-    }];
-
     NSString *raw = _field.text ?: @"";
     NSString *key = [[raw uppercaseString] stringByReplacingOccurrencesOfString:@" " withString:@""];
     if (key.length < 10) { [self fail:@"Enter a valid key."]; return; }
@@ -600,9 +433,7 @@ static void hideGate(void);
     gBusy = YES;
     _auth.enabled = NO;
     [_auth setTitle:@"Authenticating…" forState:UIControlStateNormal];
-    [UIView animateWithDuration:0.18 animations:^{
-        self->_err.alpha = 0;
-    }];
+    _err.alpha = 0;
 
     callAPI(@"/api/activate", @{@"key": key, @"hwid": hwid()}, ^(NSDictionary *j, NSString *e) {
         if (e) { [self fail:@"Connection failed. Check internet."]; return; }
@@ -625,6 +456,13 @@ static void hideGate(void);
 #pragma mark - lifecycle
 
 static void checkLicense(BOOL silent);
+
+static void stopTick(void) {
+    if (gTick) {
+        [gTick invalidate];
+        gTick = nil;
+    }
+}
 
 static void startTick(void) {
     if (gTick) return;
@@ -682,19 +520,11 @@ static void hideGate(void) {
     gApp = nil;
 
     [closingWin endEditing:YES];
-    [UIView animateWithDuration:0.22
-                          delay:0
-                        options:UIViewAnimationOptionCurveEaseOut
-                     animations:^{
-        closingWin.alpha = 0;
-        closingWin.transform = CGAffineTransformMakeScale(0.97, 0.97);
-    } completion:^(BOOL finished) {
-        closingWin.hidden = YES;
-        closingWin.rootViewController = nil;
-        if (restoreWin) {
-            [restoreWin makeKeyWindow];
-        }
-    }];
+    closingWin.hidden = YES;
+    closingWin.rootViewController = nil;
+    if (restoreWin) {
+        [restoreWin makeKeyWindow];
+    }
     startTick();
 }
 
@@ -763,5 +593,12 @@ static void triggerFastGateCheck(BOOL silent) {
         } else if (!gGate) {
             checkLicense(YES);
         }
+    }];
+
+    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification
+                    object:nil
+                     queue:NSOperationQueue.mainQueue
+                usingBlock:^(NSNotification *n) {
+        stopTick();
     }];
 }
