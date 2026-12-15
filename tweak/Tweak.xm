@@ -64,7 +64,7 @@ static void callAPI(NSString *path, NSDictionary *body, void (^done)(NSDictionar
 
 static void hideGate(void);
 
-@interface YumiGate : UIViewController <UITextFieldDelegate>
+@interface YumiGate : UIViewController <UITextFieldDelegate, UIGestureRecognizerDelegate>
 @property (nonatomic, copy) NSString *prefill;
 @property (nonatomic, copy) NSString *message;
 @end
@@ -73,11 +73,17 @@ static void hideGate(void);
     UIView *_logoCard; UIImageView *_logo; UILabel *_title, *_sub, *_byline, *_keyLabel, *_err;
     UIView *_fieldBox; UITextField *_field; UIButton *_paste, *_auth; UIView *_card;
     CAGradientLayer *_grad;
+    CGFloat _kbHeight;
+    NSTimeInterval _kbDuration;
+    UIViewAnimationCurve _kbCurve;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
+    _kbHeight = 0;
+    _kbDuration = 0.25;
+    _kbCurve = UIViewAnimationCurveEaseInOut;
 
     _grad = [CAGradientLayer layer];
     _grad.colors = @[(id)[UIColor colorWithRed:.965 green:.945 blue:1 alpha:1].CGColor,
@@ -206,22 +212,98 @@ static void hideGate(void);
     _auth.layer.cornerRadius = 14;
     [_auth addTarget:self action:@selector(go) forControlEvents:UIControlEventTouchUpInside];
     [_card addSubview:_auth];
+
+    UITapGestureRecognizer *tap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(dismissKeyboard)];
+    tap.delegate = self;
+    tap.cancelsTouchesInView = NO;
+    [self.view addGestureRecognizer:tap];
+
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                             selector:@selector(keyboardWillShow:)
+                                                 name:UIKeyboardWillShowNotification
+                                               object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                             selector:@selector(keyboardWillHide:)
+                                                 name:UIKeyboardWillHideNotification
+                                               object:nil];
 }
 
-- (void)viewDidLayoutSubviews {
-    [super viewDidLayoutSubviews];
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
+    if ([touch.view isDescendantOfView:_fieldBox] || [touch.view isDescendantOfView:_auth]) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)dismissKeyboard {
+    [self.view endEditing:YES];
+}
+
+- (void)keyboardWillShow:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    CGRect endFrame = [info[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+    CGRect converted = [self.view convertRect:endFrame fromView:nil];
+    CGFloat overlap = CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(converted);
+    _kbHeight = MAX(0, overlap);
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
+    _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+
+    [UIView animateWithDuration:_kbDuration
+                          delay:0
+                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        [self layoutGateSubviews];
+    } completion:nil];
+}
+
+- (void)keyboardWillHide:(NSNotification *)note {
+    NSDictionary *info = note.userInfo;
+    _kbHeight = 0;
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
+    _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
+
+    [UIView animateWithDuration:_kbDuration
+                          delay:0
+                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState
+                     animations:^{
+        [self layoutGateSubviews];
+    } completion:nil];
+}
+
+- (void)layoutGateSubviews {
     _grad.frame = self.view.bounds;
     CGFloat W = self.view.bounds.size.width;
-    CGFloat top = self.view.bounds.size.height * 0.15;
+    CGFloat H = self.view.bounds.size.height;
+    CGFloat cardH = 216;
 
-    _logoCard.frame = CGRectMake((W - 96) / 2, top, 96, 96);
-    _logo.frame = CGRectMake(10, 10, 76, 76);
-    _title.frame = CGRectMake(16, CGRectGetMaxY(_logoCard.frame) + 24, W - 32, 44);
-    _sub.frame = CGRectMake(32, CGRectGetMaxY(_title.frame) + 6, W - 64, 42);
-    _byline.frame = CGRectMake(16, CGRectGetMaxY(_sub.frame) + 12, W - 32, 18);
+    CGFloat top = (_kbHeight > 0) ? MAX(28, H * 0.05) : (H * 0.15);
+    CGFloat headerScale = (_kbHeight > 0) ? 0.85 : 1.0;
+    CGFloat logoSize = 96 * headerScale;
+    CGFloat innerLogo = 76 * headerScale;
 
-    CGFloat cardY = CGRectGetMaxY(_byline.frame) + 22;
-    _card.frame = CGRectMake(22, cardY, W - 44, 216);
+    _logoCard.frame = CGRectMake((W - logoSize) / 2, top, logoSize, logoSize);
+    _logoCard.layer.cornerRadius = 22 * headerScale;
+    _logo.frame = CGRectMake((logoSize - innerLogo) / 2, (logoSize - innerLogo) / 2, innerLogo, innerLogo);
+    _logo.layer.cornerRadius = 22 * headerScale;
+
+    _title.frame = CGRectMake(16, CGRectGetMaxY(_logoCard.frame) + (_kbHeight > 0 ? 12 : 24), W - 32, 44);
+    _sub.frame = CGRectMake(32, CGRectGetMaxY(_title.frame) + 4, W - 64, 42);
+    _byline.frame = CGRectMake(16, CGRectGetMaxY(_sub.frame) + (_kbHeight > 0 ? 6 : 12), W - 32, 18);
+
+    CGFloat defaultCardY = CGRectGetMaxY(_byline.frame) + (_kbHeight > 0 ? 12 : 22);
+    CGFloat cardY = defaultCardY;
+    if (_kbHeight > 0) {
+        CGFloat maxAllowedBottom = H - _kbHeight - 14;
+        CGFloat shiftedY = maxAllowedBottom - cardH;
+        CGFloat minHeaderGap = CGRectGetMaxY(_byline.frame) + 10;
+        cardY = MAX(minHeaderGap, MIN(defaultCardY, shiftedY));
+    }
+
+    _card.frame = CGRectMake(22, cardY, W - 44, cardH);
     CGFloat cw = _card.bounds.size.width;
     _keyLabel.frame = CGRectMake(20, 22, cw - 40, 15);
     _fieldBox.frame = CGRectMake(16, 47, cw - 32, 52);
@@ -229,6 +311,11 @@ static void hideGate(void);
     _paste.frame = CGRectMake(cw - 32 - 62, 0, 54, 52);
     _err.frame = CGRectMake(18, 104, cw - 36, 20);
     _auth.frame = CGRectMake(16, 132, cw - 32, 52);
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutGateSubviews];
 }
 
 - (void)paste {
@@ -319,8 +406,10 @@ static void showGate(NSString *prefill, NSString *msg) {
 
 static void hideGate(void) {
     if (!gGate) return;
+    [gGate endEditing:YES];
     gGate.hidden = YES;
     gGate.rootViewController = nil;
+    gGate.windowScene = nil;
     gGate = nil;
     if (gApp) {
         [gApp makeKeyWindow];
