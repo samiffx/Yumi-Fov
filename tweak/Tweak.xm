@@ -73,16 +73,19 @@ static void hideGate(void);
     UIView *_logoCard; UIImageView *_logo; UILabel *_title, *_sub, *_byline, *_keyLabel, *_err;
     UIView *_fieldBox; UITextField *_field; UIButton *_paste, *_auth; UIView *_card;
     CAGradientLayer *_grad;
+    NSMutableArray<UIView *> *_dots;
     CGFloat _kbHeight;
     NSTimeInterval _kbDuration;
     UIViewAnimationCurve _kbCurve;
+    BOOL _hasAppeared;
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
+    _dots = [NSMutableArray array];
     _kbHeight = 0;
-    _kbDuration = 0.25;
+    _kbDuration = 0.28;
     _kbCurve = UIViewAnimationCurveEaseInOut;
 
     _grad = [CAGradientLayer layer];
@@ -92,20 +95,16 @@ static void hideGate(void);
     _grad.endPoint = CGPointMake(1, 1);
     [self.view.layer addSublayer:_grad];
 
-    for (int i = 0; i < 14; i++) {
-        UIView *sq = [[UIView alloc] initWithFrame:CGRectMake(arc4random_uniform(360),
-                                                             arc4random_uniform(800),
-                                                             10 + arc4random_uniform(9),
-                                                             10 + arc4random_uniform(9))];
+    for (int i = 0; i < 12; i++) {
+        UIView *sq = [UIView new];
+        CGFloat sz = 10 + arc4random_uniform(9);
+        sq.bounds = CGRectMake(0, 0, sz, sz);
+        sq.center = CGPointMake(24 + arc4random_uniform(340), 40 + arc4random_uniform(760));
         sq.backgroundColor = [UIColor colorWithRed:.62 green:.44 blue:.92 alpha:.20 + (arc4random_uniform(30) / 100.0)];
         sq.layer.cornerRadius = 4;
         sq.transform = CGAffineTransformMakeRotation((arc4random_uniform(90) - 45) * M_PI / 180.0);
         [self.view addSubview:sq];
-        [UIView animateWithDuration:3 + arc4random_uniform(3)
-                              delay:0
-                            options:UIViewAnimationOptionAutoreverse | UIViewAnimationOptionRepeat
-                         animations:^{ sq.center = CGPointMake(sq.center.x, sq.center.y + 22); }
-                         completion:nil];
+        [_dots addObject:sq];
     }
 
     _logoCard = [UIView new];
@@ -172,7 +171,7 @@ static void hideGate(void);
 
     _fieldBox = [UIView new];
     _fieldBox.layer.cornerRadius = 14;
-    _fieldBox.layer.borderWidth = 1;
+    _fieldBox.layer.borderWidth = 1.2;
     _fieldBox.layer.borderColor = [UIColor colorWithRed:.89 green:.86 blue:.94 alpha:1].CGColor;
     [_card addSubview:_fieldBox];
 
@@ -186,6 +185,7 @@ static void hideGate(void);
     _field.returnKeyType = UIReturnKeyGo;
     _field.delegate = self;
     _field.text = _prefill;
+    [_field addTarget:self action:@selector(textDidChange:) forControlEvents:UIControlEventEditingChanged];
     [_fieldBox addSubview:_field];
 
     _paste = [UIButton buttonWithType:UIButtonTypeSystem];
@@ -228,6 +228,29 @@ static void hideGate(void);
                                                object:nil];
 }
 
+- (void)viewDidAppear:(BOOL)animated {
+    [super viewDidAppear:animated];
+    if (_hasAppeared) return;
+    _hasAppeared = YES;
+
+    _card.alpha = 0;
+    _card.transform = CGAffineTransformMakeTranslation(0, 18);
+    _logoCard.alpha = 0;
+    _logoCard.transform = CGAffineTransformMakeScale(0.92, 0.92);
+
+    [UIView animateWithDuration:0.55
+                          delay:0.04
+         usingSpringWithDamping:0.86
+          initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_logoCard.alpha = 1;
+        self->_logoCard.transform = CGAffineTransformIdentity;
+        self->_card.alpha = 1;
+        self->_card.transform = CGAffineTransformIdentity;
+    } completion:nil];
+}
+
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
@@ -249,12 +272,14 @@ static void hideGate(void);
     CGRect converted = [self.view convertRect:endFrame fromView:nil];
     CGFloat overlap = CGRectGetMaxY(self.view.bounds) - CGRectGetMinY(converted);
     _kbHeight = MAX(0, overlap);
-    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.28;
     _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
 
     [UIView animateWithDuration:_kbDuration
                           delay:0
-                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState
+         usingSpringWithDamping:0.9
+          initialSpringVelocity:0.3
+                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         [self layoutGateSubviews];
     } completion:nil];
@@ -263,12 +288,14 @@ static void hideGate(void);
 - (void)keyboardWillHide:(NSNotification *)note {
     NSDictionary *info = note.userInfo;
     _kbHeight = 0;
-    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.25;
+    _kbDuration = [info[UIKeyboardAnimationDurationUserInfoKey] doubleValue] ?: 0.28;
     _kbCurve = (UIViewAnimationCurve)[info[UIKeyboardAnimationCurveUserInfoKey] integerValue];
 
     [UIView animateWithDuration:_kbDuration
                           delay:0
-                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState
+         usingSpringWithDamping:0.9
+          initialSpringVelocity:0.3
+                        options:(UIViewAnimationOptions)(_kbCurve << 16) | UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
                      animations:^{
         [self layoutGateSubviews];
     } completion:nil];
@@ -318,23 +345,105 @@ static void hideGate(void);
     [self layoutGateSubviews];
 }
 
+- (void)textDidChange:(UITextField *)tf {
+    if (_err.alpha > 0 && tf.text.length > 0) {
+        [UIView animateWithDuration:0.2 animations:^{
+            self->_err.alpha = 0;
+        }];
+    }
+    UIColor *activeBorder = tf.text.length > 0
+        ? [UIColor colorWithRed:.48 green:.25 blue:.75 alpha:.75]
+        : [UIColor colorWithRed:.89 green:.86 blue:.94 alpha:1.0];
+
+    [UIView animateWithDuration:0.22
+                          delay:0
+         usingSpringWithDamping:0.82
+          initialSpringVelocity:0.3
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_fieldBox.layer.borderColor = activeBorder.CGColor;
+        self->_fieldBox.transform = CGAffineTransformMakeScale(1.008, 1.008);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.18 animations:^{
+            self->_fieldBox.transform = CGAffineTransformIdentity;
+        }];
+    }];
+}
+
 - (void)paste {
+    UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
+    [imp prepare];
+    [imp impactOccurred];
+
+    [UIView animateWithDuration:0.12 animations:^{
+        self->_paste.transform = CGAffineTransformMakeScale(0.92, 0.92);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.18
+                              delay:0
+             usingSpringWithDamping:0.75
+              initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self->_paste.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }];
+
     NSString *s = UIPasteboard.generalPasteboard.string;
-    if (s.length) { _field.text = s; _err.alpha = 0; }
+    if (s.length) {
+        [UIView transitionWithView:self->_field
+                          duration:0.22
+                           options:UIViewAnimationOptionTransitionCrossDissolve | UIViewAnimationOptionAllowUserInteraction
+                        animations:^{
+            self->_field.text = s;
+        } completion:nil];
+        [self textDidChange:_field];
+    }
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)tf { [self go]; return YES; }
 
 - (void)fail:(NSString *)m {
+    UINotificationFeedbackGenerator *notif = [UINotificationFeedbackGenerator new];
+    [notif prepare];
+    [notif notificationOccurred:UINotificationFeedbackTypeError];
+
     gBusy = NO;
     _auth.enabled = YES;
     [_auth setTitle:@"Authenticate" forState:UIControlStateNormal];
     _err.text = m ?: @"Failed.";
-    _err.alpha = 1;
+    _err.transform = CGAffineTransformMakeTranslation(0, 6);
+
+    [UIView animateWithDuration:0.28
+                          delay:0
+         usingSpringWithDamping:0.8
+          initialSpringVelocity:0.4
+                        options:UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_err.alpha = 1;
+        self->_err.transform = CGAffineTransformIdentity;
+    } completion:nil];
 }
 
 - (void)go {
     if (gBusy) return;
+
+    UIImpactFeedbackGenerator *imp = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+    [imp prepare];
+    [imp impactOccurred];
+
+    [UIView animateWithDuration:0.12 animations:^{
+        self->_auth.transform = CGAffineTransformMakeScale(0.96, 0.96);
+    } completion:^(BOOL finished) {
+        [UIView animateWithDuration:0.2
+                              delay:0
+             usingSpringWithDamping:0.78
+              initialSpringVelocity:0.4
+                            options:UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self->_auth.transform = CGAffineTransformIdentity;
+        } completion:nil];
+    }];
+
     NSString *raw = _field.text ?: @"";
     NSString *key = [[raw uppercaseString] stringByReplacingOccurrencesOfString:@" " withString:@""];
     if (key.length < 10) { [self fail:@"Enter a valid key."]; return; }
@@ -342,11 +451,18 @@ static void hideGate(void);
     gBusy = YES;
     _auth.enabled = NO;
     [_auth setTitle:@"Authenticating…" forState:UIControlStateNormal];
-    _err.alpha = 0;
+    [UIView animateWithDuration:0.18 animations:^{
+        self->_err.alpha = 0;
+    }];
 
     callAPI(@"/api/activate", @{@"key": key, @"hwid": hwid()}, ^(NSDictionary *j, NSString *e) {
         if (e) { [self fail:@"Connection failed. Check internet."]; return; }
         if (![j[@"ok"] boolValue]) { [self fail:j[@"msg"] ?: @"Failed."]; return; }
+
+        UINotificationFeedbackGenerator *notif = [UINotificationFeedbackGenerator new];
+        [notif prepare];
+        [notif notificationOccurred:UINotificationFeedbackTypeSuccess];
+
         NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
         [d setObject:key forKey:K_KEY];
         [d setDouble:[j[@"expires_at"] doubleValue] forKey:K_EXP];
@@ -363,7 +479,11 @@ static void checkLicense(BOOL silent);
 
 static void startTick(void) {
     if (gTick) return;
-    gTick = [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:^(NSTimer *t) { checkLicense(YES); }];
+    NSTimer *t = [NSTimer timerWithTimeInterval:60 repeats:YES block:^(NSTimer *timer) {
+        checkLicense(YES);
+    }];
+    [NSRunLoop.mainRunLoop addTimer:t forMode:NSRunLoopCommonModes];
+    gTick = t;
 }
 
 static UIWindowScene *activeScene(void) {
@@ -406,14 +526,25 @@ static void showGate(NSString *prefill, NSString *msg) {
 
 static void hideGate(void) {
     if (!gGate) return;
-    [gGate endEditing:YES];
-    gGate.hidden = YES;
-    gGate.rootViewController = nil;
-    gGate.windowScene = nil;
+    UIWindow *closingWin = gGate;
+    UIWindow *restoreWin = gApp;
     gGate = nil;
-    if (gApp) {
-        [gApp makeKeyWindow];
-    }
+    gApp = nil;
+
+    [closingWin endEditing:YES];
+    [UIView animateWithDuration:0.24
+                          delay:0
+                        options:UIViewAnimationOptionCurveEaseInOut
+                     animations:^{
+        closingWin.alpha = 0;
+        closingWin.transform = CGAffineTransformMakeScale(0.97, 0.97);
+    } completion:^(BOOL finished) {
+        closingWin.hidden = YES;
+        closingWin.rootViewController = nil;
+        if (restoreWin) {
+            [restoreWin makeKeyWindow];
+        }
+    }];
     startTick();
 }
 
