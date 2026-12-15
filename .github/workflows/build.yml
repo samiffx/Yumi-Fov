@@ -1,11 +1,7 @@
-name: Build and Inject
+name: Build Dylib
 
 on:
   workflow_dispatch:
-    inputs:
-      ipa_url:
-        description: "Direct download link to your .ipa"
-        required: true
 
 jobs:
   build:
@@ -26,17 +22,15 @@ jobs:
           cd tweak
           make
 
-      - name: Download IPA
-        run: curl -L "${{ inputs.ipa_url }}" -o input.ipa
-
-      - name: Inject
+      - name: Collect dylib
         run: |
-          python3 -m pip install --quiet azule
+          mkdir -p dist
           DYLIB=$(find tweak/.theos/obj -name "YumiFov.dylib" | head -1)
-          echo "Injecting $DYLIB"
-          azule -i input.ipa -o YumiFov.ipa -f "$DYLIB"
+          test -n "$DYLIB"
+          echo "Found $DYLIB"
+          cp "$DYLIB" dist/YumiFov.dylib
 
       - uses: actions/upload-artifact@v4
         with:
-          name: YumiFov-ipa
-          path: YumiFov.ipa
+          name: YumiFov-dylib
+          path: dist/YumiFov.dylib
