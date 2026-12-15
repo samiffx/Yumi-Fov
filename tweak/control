@@ -1,0 +1,8 @@
+Package: com.samiffz.yumifov
+Name: YumiFov
+Version: 1.0
+Architecture: iphoneos-arm
+Description: Yumi Fov license gate
+Maintainer: samiffz
+Author: samiffz
+Section: Tweaks
