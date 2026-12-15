@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import "LogoBase64.h"
 
 #define API_BASE @"https://yumi-keys.sksami8080.workers.dev"
@@ -73,7 +74,8 @@ static void hideGate(void);
     UIView *_logoCard; UIImageView *_logo; UILabel *_title, *_sub, *_byline, *_keyLabel, *_err;
     UIView *_fieldBox; UITextField *_field; UIButton *_paste, *_auth; UIView *_card;
     CAGradientLayer *_grad;
-    NSMutableArray<UIView *> *_dots;
+    UIView *_particleHost;
+    BOOL _particlesBuilt;
     CGFloat _kbHeight;
     NSTimeInterval _kbDuration;
     UIViewAnimationCurve _kbCurve;
@@ -83,7 +85,6 @@ static void hideGate(void);
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.whiteColor;
-    _dots = [NSMutableArray array];
     _kbHeight = 0;
     _kbDuration = 0.28;
     _kbCurve = UIViewAnimationCurveEaseInOut;
@@ -95,17 +96,10 @@ static void hideGate(void);
     _grad.endPoint = CGPointMake(1, 1);
     [self.view.layer addSublayer:_grad];
 
-    for (int i = 0; i < 12; i++) {
-        UIView *sq = [UIView new];
-        CGFloat sz = 10 + arc4random_uniform(9);
-        sq.bounds = CGRectMake(0, 0, sz, sz);
-        sq.center = CGPointMake(24 + arc4random_uniform(340), 40 + arc4random_uniform(760));
-        sq.backgroundColor = [UIColor colorWithRed:.62 green:.44 blue:.92 alpha:.20 + (arc4random_uniform(30) / 100.0)];
-        sq.layer.cornerRadius = 4;
-        sq.transform = CGAffineTransformMakeRotation((arc4random_uniform(90) - 45) * M_PI / 180.0);
-        [self.view addSubview:sq];
-        [_dots addObject:sq];
-    }
+    _particleHost = [UIView new];
+    _particleHost.userInteractionEnabled = NO;
+    _particleHost.backgroundColor = UIColor.clearColor;
+    [self.view addSubview:_particleHost];
 
     _logoCard = [UIView new];
     _logoCard.backgroundColor = [UIColor colorWithRed:.04 green:.02 blue:.09 alpha:1];
@@ -228,6 +222,77 @@ static void hideGate(void);
                                                object:nil];
 }
 
+- (void)setupParticlesIfNeeded {
+    if (_particlesBuilt) return;
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat H = self.view.bounds.size.height;
+    if (W <= 0 || H <= 0) return;
+    _particlesBuilt = YES;
+
+    for (int i = 0; i < 26; i++) {
+        CALayer *p = [CALayer layer];
+        CGFloat sz = 6.0 + (CGFloat)arc4random_uniform(13);
+        CGFloat x = 14.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, W - 28));
+        CGFloat y = 24.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, H - 48));
+
+        p.bounds = CGRectMake(0, 0, sz, sz);
+        p.position = CGPointMake(x, y);
+        p.cornerRadius = MAX(2.5, sz * 0.28);
+
+        CGFloat r = 0.56 + (arc4random_uniform(16) / 100.0);
+        CGFloat g = 0.36 + (arc4random_uniform(18) / 100.0);
+        CGFloat b = 0.88 + (arc4random_uniform(12) / 100.0);
+        CGFloat a = 0.14 + (arc4random_uniform(28) / 100.0);
+        p.backgroundColor = [UIColor colorWithRed:r green:g blue:b alpha:a].CGColor;
+
+        CGFloat baseAngle = ((CGFloat)arc4random_uniform(360)) * M_PI / 180.0;
+        p.transform = CATransform3DMakeRotation(baseAngle, 0, 0, 1);
+        [_particleHost.layer addSublayer:p];
+
+        CFTimeInterval dur = 3.8 + (arc4random_uniform(300) / 100.0);
+        CFTimeInterval phaseOffset = -(arc4random_uniform(500) / 100.0);
+        CGFloat dx = ((CGFloat)arc4random_uniform(28) - 14.0);
+        CGFloat dy = 16.0 + (CGFloat)arc4random_uniform(22);
+
+        CAKeyframeAnimation *drift = [CAKeyframeAnimation animationWithKeyPath:@"position"];
+        drift.values = @[
+            [NSValue valueWithCGPoint:CGPointMake(x, y)],
+            [NSValue valueWithCGPoint:CGPointMake(x + dx, y - dy * 0.55)],
+            [NSValue valueWithCGPoint:CGPointMake(x - dx * 0.65, y - dy)],
+            [NSValue valueWithCGPoint:CGPointMake(x, y)]
+        ];
+        drift.duration = dur;
+        drift.repeatCount = HUGE_VALF;
+        drift.timeOffset = phaseOffset;
+        drift.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        drift.removedOnCompletion = NO;
+        [p addAnimation:drift forKey:@"drift"];
+
+        CGFloat spinDelta = ((arc4random_uniform(2) == 0 ? 1.0 : -1.0) * (0.45 + (arc4random_uniform(45) / 100.0)));
+        CABasicAnimation *spin = [CABasicAnimation animationWithKeyPath:@"transform.rotation.z"];
+        spin.fromValue = @(baseAngle);
+        spin.toValue = @(baseAngle + spinDelta);
+        spin.duration = dur * 1.15;
+        spin.autoreverses = YES;
+        spin.repeatCount = HUGE_VALF;
+        spin.timeOffset = phaseOffset;
+        spin.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        spin.removedOnCompletion = NO;
+        [p addAnimation:spin forKey:@"spin"];
+
+        CABasicAnimation *pulse = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        pulse.fromValue = @(0.90);
+        pulse.toValue = @(1.12);
+        pulse.duration = dur * 0.85;
+        pulse.autoreverses = YES;
+        pulse.repeatCount = HUGE_VALF;
+        pulse.timeOffset = phaseOffset;
+        pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
+        pulse.removedOnCompletion = NO;
+        [p addAnimation:pulse forKey:@"pulse"];
+    }
+}
+
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     if (_hasAppeared) return;
@@ -303,6 +368,9 @@ static void hideGate(void);
 
 - (void)layoutGateSubviews {
     _grad.frame = self.view.bounds;
+    _particleHost.frame = self.view.bounds;
+    [self setupParticlesIfNeeded];
+
     CGFloat W = self.view.bounds.size.width;
     CGFloat H = self.view.bounds.size.height;
     CGFloat cardH = 216;
