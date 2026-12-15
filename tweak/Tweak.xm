@@ -1,42 +1,357 @@
 #import <UIKit/UIKit.h>
+#import "LogoBase64.h"
 
-static BOOL gShown = NO;
+#define API_BASE @"https://yumi-keys.sksami8080.workers.dev"
+#define K_KEY    @"yumi_key"
+#define K_EXP    @"yumi_exp"
+#define K_HWID   @"yumi_hwid_v2"
 
-static void showTestAlert(void) {
-    if (gShown) return;
-    gShown = YES;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        UIWindowScene *scene = nil;
-        for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-            if ([s isKindOfClass:UIWindowScene.class] && s.activationState == UISceneActivationStateForegroundActive) {
-                scene = (UIWindowScene *)s;
-                break;
+static UIWindow *gGate = nil;
+static UIWindow *gApp  = nil;
+static NSTimer  *gTick = nil;
+static BOOL gBusy = NO;
+static BOOL gBootScheduled = NO;
+
+#pragma mark - device id
+
+static NSString *hwid(void) {
+    NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+    NSString *saved = [d stringForKey:K_HWID];
+    if (saved.length > 0) return saved;
+
+    NSString *vendor = UIDevice.currentDevice.identifierForVendor.UUIDString;
+    NSString *generated = vendor.length > 0 ? vendor : NSUUID.UUID.UUIDString;
+    [d setObject:generated forKey:K_HWID];
+    [d synchronize];
+    return generated;
+}
+
+#pragma mark - network
+
+static void callAPI(NSString *path, NSDictionary *body, void (^done)(NSDictionary *j, NSString *netErr)) {
+    NSString *fullURL = [API_BASE stringByAppendingString:path];
+    NSURL *url = [NSURL URLWithString:fullURL];
+    if (!url) {
+        dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"Invalid API URL."); });
+        return;
+    }
+
+    NSError *jsonErr = nil;
+    NSData *payload = [NSJSONSerialization dataWithJSONObject:body ?: @{} options:0 error:&jsonErr];
+    if (jsonErr || !payload) {
+        dispatch_async(dispatch_get_main_queue(), ^{ done(nil, @"Request error."); });
+        return;
+    }
+
+    NSMutableURLRequest *r = [NSMutableURLRequest requestWithURL:url];
+    r.HTTPMethod = @"POST";
+    r.timeoutInterval = 15;
+    [r setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+    r.HTTPBody = payload;
+
+    [[NSURLSession.sharedSession dataTaskWithRequest:r completionHandler:^(NSData *d, NSURLResponse *rp, NSError *e) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (e) { done(nil, @"Connection failed."); return; }
+            if (!d || d.length == 0) { done(nil, @"Empty server response."); return; }
+            NSDictionary *j = [NSJSONSerialization JSONObjectWithData:d options:0 error:nil];
+            if (![j isKindOfClass:NSDictionary.class]) { done(nil, @"Server error."); return; }
+            done(j, nil);
+        });
+    }] resume];
+}
+
+#pragma mark - gate
+
+static void hideGate(void);
+
+@interface YumiGate : UIViewController <UITextFieldDelegate>
+@property (nonatomic, copy) NSString *prefill;
+@property (nonatomic, copy) NSString *message;
+@end
+
+@implementation YumiGate {
+    UIView *_logoCard; UIImageView *_logo; UILabel *_title, *_sub, *_byline, *_keyLabel, *_err;
+    UIView *_fieldBox; UITextField *_field; UIButton *_paste, *_auth; UIView *_card;
+    CAGradientLayer *_grad;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.whiteColor;
+
+    _grad = [CAGradientLayer layer];
+    _grad.colors = @[(id)[UIColor colorWithRed:.965 green:.945 blue:1 alpha:1].CGColor,
+                     (id)[UIColor colorWithRed:.898 green:.839 blue:.972 alpha:1].CGColor];
+    _grad.startPoint = CGPointMake(0, 0);
+    _grad.endPoint = CGPointMake(1, 1);
+    [self.view.layer addSublayer:_grad];
+
+    for (int i = 0; i < 14; i++) {
+        UIView *sq = [[UIView alloc] initWithFrame:CGRectMake(arc4random_uniform(360),
+                                                             arc4random_uniform(800),
+                                                             10 + arc4random_uniform(9),
+                                                             10 + arc4random_uniform(9))];
+        sq.backgroundColor = [UIColor colorWithRed:.62 green:.44 blue:.92 alpha:.20 + (arc4random_uniform(30) / 100.0)];
+        sq.layer.cornerRadius = 4;
+        sq.transform = CGAffineTransformMakeRotation((arc4random_uniform(90) - 45) * M_PI / 180.0);
+        [self.view addSubview:sq];
+        [UIView animateWithDuration:3 + arc4random_uniform(3)
+                              delay:0
+                            options:UIViewAnimationOptionAutoreverse | UIViewAnimationOptionRepeat
+                         animations:^{ sq.center = CGPointMake(sq.center.x, sq.center.y + 22); }
+                         completion:nil];
+    }
+
+    _logoCard = [UIView new];
+    _logoCard.backgroundColor = [UIColor colorWithRed:.04 green:.02 blue:.09 alpha:1];
+    _logoCard.layer.cornerRadius = 22;
+    _logoCard.layer.shadowColor = UIColor.blackColor.CGColor;
+    _logoCard.layer.shadowOpacity = .18;
+    _logoCard.layer.shadowRadius = 18;
+    _logoCard.layer.shadowOffset = CGSizeMake(0, 8);
+    _logoCard.clipsToBounds = NO;
+    [self.view addSubview:_logoCard];
+
+    _logo = [UIImageView new];
+    _logo.contentMode = UIViewContentModeScaleAspectFit;
+    _logo.layer.cornerRadius = 22;
+    _logo.clipsToBounds = YES;
+    if ([kLogoB64 isKindOfClass:NSString.class] && kLogoB64.length > 0) {
+        NSData *d = [[NSData alloc] initWithBase64EncodedString:kLogoB64
+                                                      options:NSDataBase64DecodingIgnoreUnknownCharacters];
+        if (d.length > 0) {
+            _logo.image = [UIImage imageWithData:d];
+        }
+    }
+    [_logoCard addSubview:_logo];
+
+    _title = [UILabel new];
+    _title.text = @"Yumi Fov";
+    _title.font = [UIFont systemFontOfSize:36 weight:UIFontWeightBold];
+    _title.textColor = [UIColor colorWithRed:.11 green:.07 blue:.19 alpha:1];
+    _title.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:_title];
+
+    _sub = [UILabel new];
+    _sub.text = @"Enter your license key to activate this device.";
+    _sub.font = [UIFont systemFontOfSize:15 weight:UIFontWeightRegular];
+    _sub.textColor = [UIColor colorWithRed:.42 green:.37 blue:.50 alpha:1];
+    _sub.textAlignment = NSTextAlignmentCenter;
+    _sub.numberOfLines = 2;
+    [self.view addSubview:_sub];
+
+    _byline = [UILabel new];
+    _byline.text = @"made by @samiffz";
+    _byline.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    _byline.textColor = [UIColor colorWithRed:.48 green:.25 blue:.75 alpha:1];
+    _byline.textAlignment = NSTextAlignmentCenter;
+    [self.view addSubview:_byline];
+
+    _card = [UIView new];
+    _card.backgroundColor = UIColor.whiteColor;
+    _card.layer.cornerRadius = 26;
+    _card.layer.shadowColor = UIColor.blackColor.CGColor;
+    _card.layer.shadowOpacity = .10;
+    _card.layer.shadowRadius = 22;
+    _card.layer.shadowOffset = CGSizeMake(0, 10);
+    [self.view addSubview:_card];
+
+    _keyLabel = [UILabel new];
+    NSMutableAttributedString *at = [[NSMutableAttributedString alloc] initWithString:@"LICENSE KEY"];
+    [at addAttribute:NSKernAttributeName value:@1.3 range:NSMakeRange(0, at.length)];
+    _keyLabel.attributedText = at;
+    _keyLabel.font = [UIFont systemFontOfSize:12 weight:UIFontWeightBold];
+    _keyLabel.textColor = [UIColor colorWithRed:.54 green:.51 blue:.58 alpha:1];
+    [_card addSubview:_keyLabel];
+
+    _fieldBox = [UIView new];
+    _fieldBox.layer.cornerRadius = 14;
+    _fieldBox.layer.borderWidth = 1;
+    _fieldBox.layer.borderColor = [UIColor colorWithRed:.89 green:.86 blue:.94 alpha:1].CGColor;
+    [_card addSubview:_fieldBox];
+
+    _field = [UITextField new];
+    _field.placeholder = @"YUMI-XXXXXX-XXXXXX";
+    _field.font = [UIFont monospacedSystemFontOfSize:15 weight:UIFontWeightRegular];
+    _field.textColor = [UIColor colorWithRed:.16 green:.12 blue:.24 alpha:1];
+    _field.autocapitalizationType = UITextAutocapitalizationTypeAllCharacters;
+    _field.autocorrectionType = UITextAutocorrectionTypeNo;
+    _field.spellCheckingType = UITextSpellCheckingTypeNo;
+    _field.returnKeyType = UIReturnKeyGo;
+    _field.delegate = self;
+    _field.text = _prefill;
+    [_fieldBox addSubview:_field];
+
+    _paste = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_paste setTitle:@"Paste" forState:UIControlStateNormal];
+    _paste.titleLabel.font = [UIFont systemFontOfSize:15 weight:UIFontWeightSemibold];
+    [_paste setTitleColor:[UIColor colorWithRed:.48 green:.25 blue:.75 alpha:1] forState:UIControlStateNormal];
+    [_paste addTarget:self action:@selector(paste) forControlEvents:UIControlEventTouchUpInside];
+    [_fieldBox addSubview:_paste];
+
+    _err = [UILabel new];
+    _err.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightMedium];
+    _err.textColor = [UIColor colorWithRed:.80 green:.18 blue:.24 alpha:1];
+    _err.textAlignment = NSTextAlignmentCenter;
+    _err.numberOfLines = 2;
+    _err.text = _message;
+    _err.alpha = _message.length ? 1 : 0;
+    [_card addSubview:_err];
+
+    _auth = [UIButton buttonWithType:UIButtonTypeSystem];
+    [_auth setTitle:@"Authenticate" forState:UIControlStateNormal];
+    _auth.titleLabel.font = [UIFont systemFontOfSize:17 weight:UIFontWeightSemibold];
+    [_auth setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    _auth.backgroundColor = [UIColor colorWithRed:.48 green:.25 blue:.75 alpha:1];
+    _auth.layer.cornerRadius = 14;
+    [_auth addTarget:self action:@selector(go) forControlEvents:UIControlEventTouchUpInside];
+    [_card addSubview:_auth];
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    _grad.frame = self.view.bounds;
+    CGFloat W = self.view.bounds.size.width;
+    CGFloat top = self.view.bounds.size.height * 0.15;
+
+    _logoCard.frame = CGRectMake((W - 96) / 2, top, 96, 96);
+    _logo.frame = CGRectMake(10, 10, 76, 76);
+    _title.frame = CGRectMake(16, CGRectGetMaxY(_logoCard.frame) + 24, W - 32, 44);
+    _sub.frame = CGRectMake(32, CGRectGetMaxY(_title.frame) + 6, W - 64, 42);
+    _byline.frame = CGRectMake(16, CGRectGetMaxY(_sub.frame) + 12, W - 32, 18);
+
+    CGFloat cardY = CGRectGetMaxY(_byline.frame) + 22;
+    _card.frame = CGRectMake(22, cardY, W - 44, 216);
+    CGFloat cw = _card.bounds.size.width;
+    _keyLabel.frame = CGRectMake(20, 22, cw - 40, 15);
+    _fieldBox.frame = CGRectMake(16, 47, cw - 32, 52);
+    _field.frame = CGRectMake(14, 0, cw - 32 - 68, 52);
+    _paste.frame = CGRectMake(cw - 32 - 62, 0, 54, 52);
+    _err.frame = CGRectMake(18, 104, cw - 36, 20);
+    _auth.frame = CGRectMake(16, 132, cw - 32, 52);
+}
+
+- (void)paste {
+    NSString *s = UIPasteboard.generalPasteboard.string;
+    if (s.length) { _field.text = s; _err.alpha = 0; }
+}
+
+- (BOOL)textFieldShouldReturn:(UITextField *)tf { [self go]; return YES; }
+
+- (void)fail:(NSString *)m {
+    gBusy = NO;
+    _auth.enabled = YES;
+    [_auth setTitle:@"Authenticate" forState:UIControlStateNormal];
+    _err.text = m ?: @"Failed.";
+    _err.alpha = 1;
+}
+
+- (void)go {
+    if (gBusy) return;
+    NSString *raw = _field.text ?: @"";
+    NSString *key = [[raw uppercaseString] stringByReplacingOccurrencesOfString:@" " withString:@""];
+    if (key.length < 10) { [self fail:@"Enter a valid key."]; return; }
+
+    gBusy = YES;
+    _auth.enabled = NO;
+    [_auth setTitle:@"Authenticating…" forState:UIControlStateNormal];
+    _err.alpha = 0;
+
+    callAPI(@"/api/activate", @{@"key": key, @"hwid": hwid()}, ^(NSDictionary *j, NSString *e) {
+        if (e) { [self fail:@"Connection failed. Check internet."]; return; }
+        if (![j[@"ok"] boolValue]) { [self fail:j[@"msg"] ?: @"Failed."]; return; }
+        NSUserDefaults *d = NSUserDefaults.standardUserDefaults;
+        [d setObject:key forKey:K_KEY];
+        [d setDouble:[j[@"expires_at"] doubleValue] forKey:K_EXP];
+        [d synchronize];
+        gBusy = NO;
+        hideGate();
+    });
+}
+@end
+
+#pragma mark - lifecycle
+
+static void checkLicense(BOOL silent);
+
+static void startTick(void) {
+    if (gTick) return;
+    gTick = [NSTimer scheduledTimerWithTimeInterval:60 repeats:YES block:^(NSTimer *t) { checkLicense(YES); }];
+}
+
+static UIWindowScene *activeScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
+        if ([s isKindOfClass:UIWindowScene.class]) {
+            UIWindowScene *ws = (UIWindowScene *)s;
+            if (!fallback) fallback = ws;
+            if (ws.activationState == UISceneActivationStateForegroundActive) {
+                return ws;
             }
         }
-        if (!scene) {
-            for (UIScene *s in UIApplication.sharedApplication.connectedScenes) {
-                if ([s isKindOfClass:UIWindowScene.class]) { scene = (UIWindowScene *)s; break; }
-            }
-        }
-        UIViewController *topVC = nil;
-        for (UIWindow *w in scene.windows) {
-            if (w.isKeyWindow && w.rootViewController) { topVC = w.rootViewController; break; }
-        }
-        if (!topVC) {
-            for (UIWindow *w in scene.windows) {
-                if (w.rootViewController) { topVC = w.rootViewController; break; }
-            }
-        }
-        while (topVC.presentedViewController) {
-            topVC = topVC.presentedViewController;
-        }
-        if (!topVC) return;
+    }
+    return fallback;
+}
 
-        UIAlertController *ac = [UIAlertController alertControllerWithTitle:@"Yumi Test"
-                                                                   message:@"Dylib loaded cleanly!"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-        [ac addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [topVC presentViewController:ac animated:YES completion:nil];
+static void showGate(NSString *prefill, NSString *msg) {
+    if (gGate) return;
+    UIWindowScene *scene = activeScene();
+    if (!scene) return;
+
+    for (UIWindow *w in scene.windows) {
+        if (w != gGate && !w.isHidden) {
+            gApp = w;
+            break;
+        }
+    }
+
+    YumiGate *vc = [YumiGate new];
+    vc.prefill = prefill;
+    vc.message = msg;
+
+    UIWindow *win = [[UIWindow alloc] initWithWindowScene:scene];
+    win.windowLevel = UIWindowLevelAlert + 1;
+    win.rootViewController = vc;
+    win.hidden = NO;
+    [win makeKeyAndVisible];
+    gGate = win;
+}
+
+static void hideGate(void) {
+    if (!gGate) return;
+    gGate.hidden = YES;
+    gGate.rootViewController = nil;
+    gGate = nil;
+    if (gApp) {
+        [gApp makeKeyWindow];
+    }
+    startTick();
+}
+
+static void checkLicense(BOOL silent) {
+    if (gGate) return;
+    NSString *key = [NSUserDefaults.standardUserDefaults stringForKey:K_KEY];
+    if (!key.length) {
+        if (!silent) showGate(nil, nil);
+        return;
+    }
+
+    callAPI(@"/api/validate", @{@"key": key, @"hwid": hwid()}, ^(NSDictionary *j, NSString *e) {
+        if (e) {
+            double exp = [NSUserDefaults.standardUserDefaults doubleForKey:K_EXP];
+            if (exp > 0 && exp > NSDate.date.timeIntervalSince1970 * 1000) {
+                startTick();
+                return;
+            }
+            if (!silent) showGate(key, @"Could not reach the server.");
+            return;
+        }
+        if (![j[@"ok"] boolValue]) {
+            if (!silent) showGate(key, j[@"msg"] ?: @"Key invalid.");
+            return;
+        }
+        [NSUserDefaults.standardUserDefaults setDouble:[j[@"expires_at"] doubleValue] forKey:K_EXP];
+        startTick();
     });
 }
 
@@ -44,7 +359,14 @@ static void showTestAlert(void) {
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
                                                   object:nil
                                                    queue:NSOperationQueue.mainQueue
-                                              usingBlock:^(NSNotification *note) {
-        showTestAlert();
+                                              usingBlock:^(NSNotification *n) {
+        if (gBootScheduled) {
+            if (!gGate) checkLicense(YES);
+            return;
+        }
+        gBootScheduled = YES;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            checkLicense(NO);
+        });
     }];
 }
