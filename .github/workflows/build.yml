@@ -1,0 +1,42 @@
+name: Build and Inject
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Direct download link to your .ipa"
+        required: true
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Randomblock1/theos-action@v1
+
+      - name: Prepare logo
+        run: |
+          sips -Z 256 logo.png --out logo_small.png
+          { printf 'static NSString *const kLogoB64 = @"'; base64 -i logo_small.png | tr -d '\n'; printf '";\n'; } > tweak/LogoBase64.h
+          wc -c tweak/LogoBase64.h
+
+      - name: Build dylib
+        run: |
+          cd tweak
+          make
+
+      - name: Download IPA
+        run: curl -L "${{ inputs.ipa_url }}" -o input.ipa
+
+      - name: Inject
+        run: |
+          python3 -m pip install --quiet azule
+          DYLIB=$(find tweak/.theos/obj -name "YumiFov.dylib" | head -1)
+          echo "Injecting $DYLIB"
+          azule -i input.ipa -o YumiFov.ipa -f "$DYLIB"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: YumiFov-ipa
+          path: YumiFov.ipa
