@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <objc/runtime.h>
 #import "LogoBase64.h"
 
 #define API_BASE @"https://yumi-keys.sksami8080.workers.dev"
@@ -230,7 +231,7 @@ static void stopTick(void);
     if (W <= 0 || H <= 0) return;
     _particlesBuilt = YES;
 
-    for (int i = 0; i < 16; i++) {
+    for (int i = 0; i < 14; i++) {
         CGFloat sz = 8.0 + (CGFloat)arc4random_uniform(9);
         CGFloat x = 18.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, W - 36));
         CGFloat y = 28.0 + (CGFloat)arc4random_uniform((uint32_t)MAX(1, H - 56));
@@ -568,9 +569,46 @@ static void triggerFastGateCheck(BOOL silent) {
     });
 }
 
-%ctor {
-    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+static void (*orig_appDidBecomeActive)(id, SEL, id) = NULL;
+static void hooked_appDidBecomeActive(id self, SEL _cmd, id app) {
+    if (orig_appDidBecomeActive) orig_appDidBecomeActive(self, _cmd, app);
+    if (!gBootScheduled) {
+        gBootScheduled = YES;
+        triggerFastGateCheck(NO);
+    } else if (!gGate) {
+        checkLicense(YES);
+    }
+}
 
+static void (*orig_appDidEnterBackground)(id, SEL, id) = NULL;
+static void hooked_appDidEnterBackground(id self, SEL _cmd, id app) {
+    stopTick();
+    if (orig_appDidEnterBackground) orig_appDidEnterBackground(self, _cmd, app);
+}
+
+static void installRuntimeHooks(void) {
+    Class appCls = objc_getClass("UIApplication");
+    if (!appCls) return;
+
+    SEL activeSel = @selector(applicationDidBecomeActive:);
+    Method activeMethod = class_getInstanceMethod(appCls, activeSel);
+    if (activeMethod) {
+        orig_appDidBecomeActive = (void (*)(id, SEL, id))method_getImplementation(activeMethod);
+        method_setImplementation(activeMethod, (IMP)hooked_appDidBecomeActive);
+    }
+
+    SEL bgSel = @selector(applicationDidEnterBackground:);
+    Method bgMethod = class_getInstanceMethod(appCls, bgSel);
+    if (bgMethod) {
+        orig_appDidEnterBackground = (void (*)(id, SEL, id))method_getImplementation(bgMethod);
+        method_setImplementation(bgMethod, (IMP)hooked_appDidEnterBackground);
+    }
+}
+
+__attribute__((constructor))
+static void yumiFovInit(void) {
+    installRuntimeHooks();
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
     [nc addObserverForName:UISceneDidActivateNotification
                     object:nil
                      queue:NSOperationQueue.mainQueue
@@ -581,24 +619,5 @@ static void triggerFastGateCheck(BOOL silent) {
         } else if (!gGate) {
             checkLicense(YES);
         }
-    }];
-
-    [nc addObserverForName:UIApplicationDidBecomeActiveNotification
-                    object:nil
-                     queue:NSOperationQueue.mainQueue
-                usingBlock:^(NSNotification *n) {
-        if (!gBootScheduled) {
-            gBootScheduled = YES;
-            triggerFastGateCheck(NO);
-        } else if (!gGate) {
-            checkLicense(YES);
-        }
-    }];
-
-    [nc addObserverForName:UIApplicationDidEnterBackgroundNotification
-                    object:nil
-                     queue:NSOperationQueue.mainQueue
-                usingBlock:^(NSNotification *n) {
-        stopTick();
     }];
 }
